@@ -285,6 +285,7 @@ private fun DeskMain(vm: DeskViewModel, status: LinkStatus, onDimmed: (Boolean) 
                         onEdit = { editTile = page.id to it },
                         onAdd = { x, y -> addAt = Triple(page.id, x, y) },
                         onChange = { newPage -> vm.editDraft { it.mapPage(profile.id, page.id) { newPage } } },
+                        onExitEditing = vm::saveEditing,
                     )
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -295,6 +296,13 @@ private fun DeskMain(vm: DeskViewModel, status: LinkStatus, onDimmed: (Boolean) 
                     if (editing) {
                         Spacer(Modifier.width(14.dp))
                         SmallChip(L.tr("Страница «${pages.getOrNull(pager.currentPage)?.name ?: ""}»…", "Page “${pages.getOrNull(pager.currentPage)?.name ?: ""}”…")) { pageDialog = pages.getOrNull(pager.currentPage) }
+                        Spacer(Modifier.width(8.dp))
+                        SmallChip(L.tr("+ плитка", "+ tile")) {
+                            pages.getOrNull(pager.currentPage)?.let { pg ->
+                                val spot = pg.freeSpot(1, 1)
+                                if (spot != null) addAt = Triple(pg.id, spot.first, spot.second) else vm.say(L.tr("На странице нет места", "No room on this page"))
+                            }
+                        }
                         Spacer(Modifier.width(8.dp))
                         SmallChip(L.tr("+ страница", "+ page")) {
                             val p = Page(newId("p"), L.tr("Страница ${pages.size + 1}", "Page ${pages.size + 1}"), 5, 3, emptyList())
@@ -348,11 +356,23 @@ private fun DeskMain(vm: DeskViewModel, status: LinkStatus, onDimmed: (Boolean) 
         ) { PairScreen(vm, revokedFrom = null, onClose = { addingPc = false }) }
     }
     editTile?.let { (pageId, tile) ->
+        val editPage = profile?.pages?.firstOrNull { it.id == pageId }
         TileEditorDialog(
             vm = vm, tile = tile, icons = iconsS.value,
+            sizes = editPage?.let { tile.sizeChoices(it.cols, it.rows) }.orEmpty(),
             onDismiss = { editTile = null },
             onSave = { nt ->
-                profile?.let { p -> vm.editDraft { l -> l.mapPage(p.id, pageId) { pg -> pg.copy(tiles = pg.tiles.map { if (it.id == nt.id) nt else it }) } } }
+                profile?.let { p ->
+                    vm.editDraft { l ->
+                        l.mapPage(p.id, pageId) { pg ->
+                            val old = pg.tiles.firstOrNull { it.id == nt.id }
+                            val same = pg.copy(tiles = pg.tiles.map { if (it.id == nt.id) nt.copy(w = old?.w ?: nt.w, h = old?.h ?: nt.h) else it })
+                            if (old == null || (old.w == nt.w && old.h == nt.h)) same
+                            else reflow(same, nt.id, nt.x.coerceAtMost(pg.cols - nt.w), nt.y.coerceAtMost(pg.rows - nt.h), nt.w, nt.h)
+                                ?: same.also { vm.say(L.tr("Для такого размера на странице нет места", "No room on the page for that size")) }
+                        }
+                    }
+                }
                 editTile = null
             },
             onDelete = {
@@ -369,11 +389,13 @@ private fun DeskMain(vm: DeskViewModel, status: LinkStatus, onDimmed: (Boolean) 
                 profile?.let { p ->
                     vm.editDraft { l ->
                         l.mapPage(p.id, pageId) { pg ->
-                            val probe = proto.copy(id = newId("t"), x = x, y = y)
+                            // Never smaller than the kind allows (lyrics 2×2, mixer 2×1…).
+                            val lim = proto.sizeLimits()
+                            val probe = proto.copy(id = newId("t"), x = x, y = y, w = proto.w.coerceAtLeast(lim.minW), h = proto.h.coerceAtLeast(lim.minH))
                             val fits = probe.x + probe.w <= pg.cols && probe.y + probe.h <= pg.rows && pg.tiles.none { it.overlaps(probe) }
-                            val spot = if (fits) x to y else pg.freeSpot(proto.w, proto.h) ?: pg.freeSpot(1, 1)
-                            if (spot == null) pg else {
-                                val sized = if (fits || pg.freeSpot(proto.w, proto.h) != null) probe else probe.copy(w = 1, h = 1)
+                            val spot = if (fits) x to y else pg.freeSpot(probe.w, probe.h) ?: pg.freeSpot(lim.minW, lim.minH)
+                            if (spot == null) pg.also { vm.say(L.tr("На странице нет места для этой плитки", "No room on the page for this tile")) } else {
+                                val sized = if (fits || pg.freeSpot(probe.w, probe.h) != null) probe else probe.copy(w = lim.minW, h = lim.minH)
                                 pg.copy(tiles = pg.tiles + sized.copy(x = spot.first, y = spot.second))
                             }
                         }
@@ -451,7 +473,7 @@ private fun TopBar(
             if (editing) item { SmallChip(L.tr("+ профиль", "+ profile"), onAddProfile) }
         }
         if (editing) {
-            SmallChip(L.tr("Отмена", "Cancel"), onCancel)
+            SmallChip(L.tr("Отменить", "Undo all"), onCancel)
             Spacer(Modifier.width(8.dp))
             Box(Modifier.clip(RoundedCornerShape(20.dp)).background(Color.White).clickable(onClick = onDone).padding(horizontal = 16.dp, vertical = 7.dp)) {
                 Text(L.tr("Готово", "Done"), color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -482,123 +504,6 @@ fun SmallChip(text: String, onClick: () -> Unit) {
     Box(Modifier.clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.10f))
         .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp)).clickable(onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 6.dp)) { Text(text, color = Color.White, fontSize = 12.sp) }
-}
-
-// ------------------------------------------------------------------ grid
-
-@Composable
-private fun PageGrid(
-    page: Page, env: TileEnv, editing: Boolean,
-    onLongPress: () -> Unit, onDragging: (Boolean) -> Unit, onEdit: (Tile) -> Unit,
-    onAdd: (Int, Int) -> Unit, onChange: (Page) -> Unit,
-) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val gap = 10.dp
-        val cw = (maxWidth - gap * (page.cols - 1)) / page.cols
-        val ch = (maxHeight - gap * (page.rows - 1)) / page.rows
-        val density = LocalDensity.current
-        val stepX = with(density) { (cw + gap).toPx() }
-        val stepY = with(density) { (ch + gap).toPx() }
-
-        // Only changes of the hidden set recompose the grid, not every PC push.
-        val hidden by remember(page) { derivedStateOf { page.tiles.filter { it.unavailable(env.state) }.map { it.id }.toSet() } }
-
-        if (editing) {
-            for (y in 0 until page.rows) for (x in 0 until page.cols) {
-                val occupied = page.tiles.any { it.overlaps(Tile("?", x, y, 1, 1, "button", "")) }
-                if (!occupied) {
-                    Box(
-                        Modifier.offset(x = (cw + gap) * x, y = (ch + gap) * y).size(cw, ch).clip(TileShape)
-                            .border(1.5.dp, Color.White.copy(alpha = 0.25f), TileShape).clickable { onAdd(x, y) },
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Filled.Add, null, tint = Color.White.copy(alpha = 0.5f)) }
-                }
-            }
-        }
-
-        page.tiles.forEach { t ->
-            // A tile for hardware this PC doesn't have stays out of the way (shown in the editor).
-            if (!editing && t.id in hidden) return@forEach
-            key(t.id) {
-                var dx by remember(t.x, t.y) { mutableFloatStateOf(0f) }
-                var dy by remember(t.x, t.y) { mutableFloatStateOf(0f) }
-                val w = cw * t.w + gap * (t.w - 1)
-                val h = ch * t.h + gap * (t.h - 1)
-                Box(
-                    Modifier
-                        .offset(x = (cw + gap) * t.x, y = (ch + gap) * t.y)
-                        .offset { IntOffset(dx.roundToInt(), dy.roundToInt()) }
-                        .size(w, h)
-                        .graphicsLayer { if (dx != 0f || dy != 0f) { scaleX = 1.04f; scaleY = 1.04f; alpha = 0.9f } }
-                        .then(
-                            if (editing) Modifier
-                                .pointerInput(t, page) {
-                                    detectDragGestures(
-                                        onDragStart = { onDragging(true) },
-                                        onDragCancel = { dx = 0f; dy = 0f; onDragging(false) },
-                                        onDragEnd = {
-                                            onDragging(false)
-                                            val nx = (t.x + (dx / stepX).roundToInt()).coerceIn(0, page.cols - t.w)
-                                            val ny = (t.y + (dy / stepY).roundToInt()).coerceIn(0, page.rows - t.h)
-                                            dx = 0f; dy = 0f
-                                            if (nx != t.x || ny != t.y) onChange(move(page, t, nx, ny))
-                                        },
-                                    ) { change, amount -> change.consume(); dx += amount.x; dy += amount.y }
-                                }
-                                .pointerInput(t) { detectTapGestures(onTap = { onEdit(t) }) }
-                            else Modifier,
-                        ),
-                ) {
-                    TileView(t, env, editing, onLongPress = onLongPress, modifier = Modifier.fillMaxSize())
-                    if (editing) {
-                        EditBadge(Icons.Filled.Close, Modifier.align(Alignment.TopEnd)) { onChange(page.copy(tiles = page.tiles.filter { it.id != t.id })) }
-                        EditBadge(null, Modifier.align(Alignment.BottomEnd), label = "${t.w}×${t.h}") { onChange(resize(page, t)) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun key(id: String, content: @Composable () -> Unit) = androidx.compose.runtime.key(id) { content() }
-
-@Composable
-private fun EditBadge(icon: androidx.compose.ui.graphics.vector.ImageVector?, modifier: Modifier, label: String? = null, onClick: () -> Unit) {
-    Box(
-        modifier.padding(6.dp).clip(CircleShape).background(Color(0xE6202028)).border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-            .clickable(onClick = onClick).padding(horizontal = if (label != null) 8.dp else 5.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (icon != null) Icon(icon, null, tint = Color.White, modifier = Modifier.size(14.dp))
-        else Text(label.orEmpty(), color = Color.White, fontSize = 11.sp)
-    }
-}
-
-/** Move to (x, y): free spot -> move; same-size tile there -> swap; otherwise unchanged. */
-private fun move(page: Page, t: Tile, x: Int, y: Int): Page {
-    val moved = t.copy(x = x, y = y)
-    val hits = page.tiles.filter { it.id != t.id && it.overlaps(moved) }
-    return when {
-        hits.isEmpty() -> page.copy(tiles = page.tiles.map { if (it.id == t.id) moved else it })
-        hits.size == 1 && hits[0].w == t.w && hits[0].h == t.h ->
-            page.copy(tiles = page.tiles.map { when (it.id) { t.id -> moved; hits[0].id -> it.copy(x = t.x, y = t.y); else -> it } })
-        else -> page
-    }
-}
-
-/** 1×1 → 2×1 → 1×2 → 2×2 → 1×1, skipping sizes that don't fit. */
-private fun resize(page: Page, t: Tile): Page {
-    val sizes = listOf(1 to 1, 2 to 1, 1 to 2, 2 to 2, 3 to 2, 3 to 3)
-    val start = sizes.indexOf(t.w to t.h).coerceAtLeast(0)
-    for (i in 1..sizes.size) {
-        val (w, h) = sizes[(start + i) % sizes.size]
-        val c = t.copy(w = w, h = h)
-        if (c.x + w <= page.cols && c.y + h <= page.rows && page.tiles.none { it.id != t.id && it.overlaps(c) }) {
-            return page.copy(tiles = page.tiles.map { if (it.id == t.id) c else it })
-        }
-    }
-    return page
 }
 
 // ------------------------------------------------------------------ background & idle

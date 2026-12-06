@@ -409,7 +409,7 @@ fun AddTileDialog(vm: DeskViewModel, icons: Map<String, ImageBitmap>, audioApps:
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TileEditorDialog(vm: DeskViewModel, tile: Tile, icons: Map<String, ImageBitmap>, onDismiss: () -> Unit, onSave: (Tile) -> Unit, onDelete: () -> Unit) {
+fun TileEditorDialog(vm: DeskViewModel, tile: Tile, icons: Map<String, ImageBitmap>, sizes: List<Pair<Int, Int>> = emptyList(), onDismiss: () -> Unit, onSave: (Tile) -> Unit, onDelete: () -> Unit) {
     var t by remember { mutableStateOf(tile) }
     var iconPicker by remember { mutableStateOf<String?>(null) } // "builtin" | "apps"
     val apps by vm.apps.collectAsStateWithLifecycle()
@@ -421,6 +421,11 @@ fun TileEditorDialog(vm: DeskViewModel, tile: Tile, icons: Map<String, ImageBitm
         TextButton(onClick = { onSave(t) }) { Text(L.tr("Сохранить", "Save")) }
     }) {
         item { OutlinedTextField(t.title, { t = t.copy(title = it) }, label = { Text(L.tr("Название", "Name")) }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+        if (sizes.size > 1) {
+            // Fallback for the corner handle in edit mode.
+            item { SectionTitle(L.tr("Размер (клетки)", "Size (cells)")) }
+            item { Choice(sizes.map { (w, h) -> "${w}x$h" to "$w×$h" }, "${t.w}x${t.h}") { v -> val (w, h) = v.split('x').map(String::toInt); t = t.copy(w = w, h = h) } }
+        }
         item { SwitchRow(L.tr("Показывать подпись", "Show label"), null, t.showLabel) { t = t.copy(showLabel = it) } }
         item { SwitchRow(L.tr("Стекло (размытие)", "Glass (blur)"), L.tr("Выключи для плотной цветной плитки", "Turn off for a solid color tile"), t.glass) { t = t.copy(glass = it) } }
         item {

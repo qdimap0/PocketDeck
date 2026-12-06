@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.1 (not released yet)
+
+PocketDeck (Android):
+- Tiles are resized like home-screen widgets: in edit mode drag the corner handle; the tile follows the finger, ticks at every cell and snaps to whole cells. Drag the tile itself to move it.
+- Edit mode: long press on a tile or on empty space; tiles wiggle. Tap empty space or "Done" to leave, long press an empty cell to add a tile there, "+ tile" adds one at the first free cell.
+- Neighbours make room (they move to the nearest free cells, preferring below/right). If the page has no room, the outline turns red and nothing changes.
+- Size limits per tile kind (e.g. lyrics and Claude Code sessions from 2×2, mixer from 2×1); a Smart Stack follows the strictest of its tiles. Content switches layout with the size (e.g. CPU/GPU/RAM show a graph under the value in tall tiles).
+- Changes are saved on the PC by themselves shortly after the finger lifts (one request for a quick series of drags). "Undo all" restores the layout as it was when edit mode started.
+- The size buttons are gone from the tiles; tile settings keep a size choice as a fallback.
+
 ## v1.0.1
 
 PocketDeck (Android):

@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -133,7 +135,15 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     val editing: StateFlow<Boolean> = _editing.asStateFlow()
     private val _draft = MutableStateFlow<Layout?>(null)
     /** What the screen shows: the draft while editing, otherwise the PC's layout. */
-    val layout: StateFlow<Layout?> = combine(link.layout, _draft, _editing) { pc, draft, ed -> if (ed) draft ?: pc else pc }
+    /** Just saved, PC hasn't pushed it back yet: keep showing it (no flash of the old layout). */
+    private val _saved = MutableStateFlow<Layout?>(null)
+    val layout: StateFlow<Layout?> = combine(link.layout, _draft, _editing, _saved) { pc, draft, ed, saved ->
+        when {
+            ed -> draft ?: pc
+            saved != null && (pc?.rev ?: 0) < saved.rev -> saved
+            else -> pc
+        }
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val _selectedProfile = MutableStateFlow<String?>(null)
     /** Active profile: auto-switch from the PC when enabled, else the user's choice. */
@@ -149,6 +159,7 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
     fun consumeMessage() { _message.value = null }
+    fun say(m: String) { _message.value = m }
 
     /** Wake-on-LAN: the PC usually answers 10–30 s later; the link reconnects on its own. */
     fun wakePc() {
@@ -166,36 +177,70 @@ class DeskViewModel(app: Application) : AndroidViewModel(app) {
         link.switchDemo(on)
     }
 
+    // Edit mode saves by itself: every committed change (finger lifted) is sent to the PC after a
+    // short pause, so a quick series of drags makes one request. "Cancel" restores the layout as it
+    // was when edit mode started (and saves that, if something was already saved).
+    private var editSnapshot: Layout? = null
+    private var savedDuringEdit = false
+    private var lastSavedRev = 0L
+    private var saveJob: Job? = null
+    private val saveLock = Mutex()
+
     fun startEditing() {
+        if (_editing.value) return
+        editSnapshot = link.layout.value
+        savedDuringEdit = false
         _draft.value = link.layout.value
         _editing.value = true
         requestPcLists()
     }
 
     fun cancelEditing() {
+        saveJob?.cancel()
+        val snap = editSnapshot
+        val restore = savedDuringEdit && snap != null
         _editing.value = false
         _draft.value = null
+        editSnapshot = null
+        if (restore) viewModelScope.launch { if (push(snap!!, quiet = true)) _saved.value = snap.copy(rev = lastSavedRev) }
     }
 
     fun editDraft(f: (Layout) -> Layout) {
         val d = _draft.value ?: return
-        _draft.value = f(d)
+        val n = f(d)
+        if (n == d) return
+        _draft.value = n
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(SAVE_DELAY_MS)
+            _draft.value?.let { if (push(it, quiet = true)) savedDuringEdit = true }
+        }
     }
 
     fun saveEditing() {
         val d = _draft.value ?: return cancelEditing()
-        val base = link.layout.value?.rev ?: d.rev
+        saveJob?.cancel()
         viewModelScope.launch {
-            if (!link.send(JSONObject().put("t", "layout.save").put("rev", base).put("layout", d.json()))) {
-                _message.value = L.tr("ПК не подключён — изменения не сохранены", "PC not connected — changes not saved")
-                return@launch
+            if (d == editSnapshot && !savedDuringEdit) { _editing.value = false; _draft.value = null; return@launch }
+            if (push(d, quiet = false)) { _saved.value = d.copy(rev = lastSavedRev); _editing.value = false; _draft.value = null; editSnapshot = null; _message.value = L.tr("Сохранено на ПК", "Saved on the PC") }
+        }
+    }
+
+    /** Sends a layout to the PC; one request at a time, each based on the revision the last one produced. */
+    private suspend fun push(l: Layout, quiet: Boolean): Boolean = saveLock.withLock {
+        val base = maxOf(link.layout.value?.rev ?: l.rev, lastSavedRev)
+        if (!link.send(JSONObject().put("t", "layout.save").put("rev", base).put("layout", l.json()))) {
+            _message.value = L.tr("ПК не подключён — изменения не сохранены", "PC not connected — changes not saved")
+            return@withLock false
+        }
+        val r = withTimeoutOrNull(5_000) { link.events.first { it.optString("t") in setOf("layout.saved", "layout.error") } }
+        when (r?.optString("t")) {
+            "layout.saved" -> { lastSavedRev = r.optLong("rev", base + 1); true }
+            "layout.error" -> {
+                _message.value = if (r.optString("reason") == "conflict") L.tr("Раскладку изменили с другого устройства — открой редактор заново", "The layout was changed from another device — reopen the editor") else L.tr("Ошибка: ${r.optString("reason")}", "Error: ${r.optString("reason")}")
+                false
             }
-            val r = withTimeoutOrNull(5_000) { link.events.first { it.optString("t") in setOf("layout.saved", "layout.error") } }
-            when (r?.optString("t")) {
-                "layout.saved" -> { _editing.value = false; _draft.value = null; _message.value = L.tr("Сохранено на ПК", "Saved on the PC") }
-                "layout.error" -> _message.value = if (r.optString("reason") == "conflict") L.tr("Раскладку изменили с другого устройства — открой редактор заново", "The layout was changed from another device — reopen the editor") else L.tr("Ошибка: ${r.optString("reason")}", "Error: ${r.optString("reason")}")
-                else -> _message.value = L.tr("ПК не ответил", "PC did not respond")
-            }
+            else -> { if (!quiet) _message.value = L.tr("ПК не ответил", "PC did not respond"); false }
         }
     }
 
@@ -583,3 +628,5 @@ data class History(val cpu: List<Float> = emptyList(), val gpu: List<Float> = em
     )
     companion object { const val MAX = 600 }
 }
+
+private const val SAVE_DELAY_MS = 700L
