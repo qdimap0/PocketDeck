@@ -286,6 +286,7 @@ private fun DeskMain(vm: DeskViewModel, status: LinkStatus, onDimmed: (Boolean) 
                         onAdd = { x, y -> addAt = Triple(page.id, x, y) },
                         onChange = { newPage -> vm.editDraft { it.mapPage(profile.id, page.id) { newPage } } },
                         onExitEditing = vm::saveEditing,
+                        current = i == pager.currentPage,
                     )
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {

@@ -37,8 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -77,15 +75,11 @@ fun PageGrid(
     page: Page, env: TileEnv, editing: Boolean,
     onLongPress: () -> Unit, onDragging: (Boolean) -> Unit, onEdit: (Tile) -> Unit,
     onAdd: (Int, Int) -> Unit, onChange: (Page) -> Unit, onExitEditing: () -> Unit,
+    /** False for the neighbour pages the pager keeps drawn: their corner badges stick out past the
+     *  tiles and would poke into the visible page. */
+    current: Boolean = true,
 ) {
-    // Side room for the corner badges, then clip left/right only: the pager draws the next page
-    // too and its badges must not poke into this one. Top/bottom stay unclipped, so tile height
-    // (and what fits in a 1-cell tile) is the same as outside edit mode.
-    BoxWithConstraints(
-        Modifier.fillMaxSize()
-            .drawWithContent { clipRect(0f, -10_000f, size.width, size.height + 10_000f) { this@drawWithContent.drawContent() } }
-            .padding(horizontal = 8.dp),
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val gapPx = with(density) { GAP.toPx() }
         val cellW = (constraints.maxWidth - gapPx * (page.cols - 1)) / page.cols
@@ -143,7 +137,7 @@ fun PageGrid(
             androidx.compose.runtime.key(t.id) {
                 val target = preview?.tiles?.firstOrNull { it.id == t.id } ?: t
                 GridTile(
-                    t = t, target = target, geo = geo, env = env, editing = editing,
+                    t = t, target = target, geo = geo, env = env, editing = editing, badges = current,
                     active = activeId == t.id, blocked = blocked && activeId == t.id, wiggle = wiggle,
                     onLongPress = onLongPress, onEdit = { onEdit(t) },
                     onDelete = { onChange(currentPage.copy(tiles = currentPage.tiles.filter { it.id != t.id })) },
@@ -178,7 +172,7 @@ private class Geo(val cellW: Float, val cellH: Float, val gap: Float, val cols: 
 
 @Composable
 private fun GridTile(
-    t: Tile, target: Tile, geo: Geo, env: TileEnv, editing: Boolean,
+    t: Tile, target: Tile, geo: Geo, env: TileEnv, editing: Boolean, badges: Boolean,
     active: Boolean, blocked: Boolean, wiggle: State<Float>,
     onLongPress: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit,
     onGrab: () -> Unit, onCells: (Int, Int, Int, Int) -> Unit, onRelease: () -> Unit,
@@ -271,14 +265,14 @@ private fun GridTile(
         if (editing) {
             if (blocked) Box(Modifier.fillMaxSize().border(3.dp, Red, TileShape))
             else if (grab != Grab.None) Box(Modifier.fillMaxSize().border(2.dp, Color.White.copy(alpha = 0.7f), TileShape))
-            Box(
+            if (badges) Box(
                 // Delete badge sits on the top-left corner, off the content (like iOS).
                 Modifier.align(Alignment.TopStart).offset((-8).dp, (-8).dp).size(26.dp).clip(CircleShape).background(Color(0xF0202028))
                     .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape).clickable(onClick = onDelete),
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Filled.Close, null, tint = Color.White, modifier = Modifier.size(14.dp)) }
             // Resize handle: an L-shaped corner, with a larger touch area than it looks.
-            Box(
+            if (badges) Box(
                 Modifier.align(Alignment.BottomEnd).offset(8.dp, 8.dp).size(48.dp)
                     .pointerInput(t) {
                         detectDragGestures(
