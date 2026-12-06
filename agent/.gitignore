@@ -1,0 +1,8 @@
+/target/
+*.exe
+*.pdb
+# runtime files that live next to the exe (personal data)
+layout.json
+buttons.toml
+battery-log*.csv
+icons/

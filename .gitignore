@@ -1,0 +1,26 @@
+# Android (android/)
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+
+# Agent (agent/)
+/agent/target/
+*.exe
+*.pdb
+# runtime files that live next to the agent exe (personal data)
+layout.json
+buttons.toml
+battery-log*.csv
+icons/
+
+# signing keys and their passwords never go to git
+*.jks
+*.keystore
+keystore.properties

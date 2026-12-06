@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The desk screen talks to the PC agent over plain ws:// on the LAN (any private IP the PC has)
+     or over USB (127.0.0.1 via adb reverse). Auth is HMAC challenge-response, the token is never sent.
+     Everything else in the app uses HTTPS URLs regardless of this setting. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

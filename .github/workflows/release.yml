@@ -1,0 +1,102 @@
+name: Release
+
+# A tag v* builds the signed APK (Linux) and the Windows agent, and attaches both, with their
+# SHA-256 files, to one GitHub Release. Notes come from CHANGELOG.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew
+      - name: Release keystore from secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::secret KEYSTORE_BASE64 is missing"; exit 1; fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+      - name: Release APK
+        env:
+          POCKETDECK_KEYSTORE: ${{ runner.temp }}/release.jks
+          POCKETDECK_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          POCKETDECK_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          POCKETDECK_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+      - name: Package
+        run: |
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release.apk "../dist/PocketDeck-${GITHUB_REF_NAME}.apk"
+          cd ../dist && sha256sum "PocketDeck-${GITHUB_REF_NAME}.apk" > "PocketDeck-${GITHUB_REF_NAME}.apk.sha256"
+          rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/*
+
+  agent:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests
+        run: cargo test --release
+      - name: Build
+        env:
+          UPDATE_REPO: ${{ github.repository }}
+        run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "$env:GITHUB_REF_NAME"
+          $name = "PocketDeck-Agent-$v-windows-x64"
+          New-Item -ItemType Directory -Force "../dist/$name/hooks" | Out-Null
+          Copy-Item target/release/PocketDeck.exe "../dist/$name/"
+          Copy-Item hooks/desk-hook.ps1 "../dist/$name/hooks/"
+          Copy-Item LICENSE, THIRD-PARTY-NOTICES.md "../dist/$name/"
+          Copy-Item ../README.md, ../README.en.md "../dist/$name/"
+          Compress-Archive -Path "../dist/$name/*" -DestinationPath "../dist/$name.zip"
+          $h = (Get-FileHash "../dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          # LF, so `sha256sum -c` works on Linux/macOS too
+          [IO.File]::WriteAllText("$PWD/../dist/$name.zip.sha256", "$h  $name.zip`n")
+          Remove-Item -Recurse "../dist/$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent
+          path: dist/*
+
+  release:
+    needs: [android, agent]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v tag="## ${GITHUB_REF_NAME}" '$0 ~ "^## " { if (p) exit; if (index($0, tag) == 1) { p = 1; next } } p' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Release ${GITHUB_REF_NAME}" > notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
+          files: dist/*

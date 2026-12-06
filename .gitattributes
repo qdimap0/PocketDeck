@@ -1,0 +1,8 @@
+# Shell scripts keep LF (Linux CI runs ./gradlew), Windows scripts CRLF.
+android/gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.jpg binary
+*.png binary
+*.bin binary
