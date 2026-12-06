@@ -24,3 +24,24 @@ icons/
 *.jks
 *.keystore
 keystore.properties
+
+# logs
+*.log
+
+# tokens and local secrets
+*token*.txt
+.env
+.env.*
+secrets.json
+*.secret
+
+# agent runtime data (%LOCALAPPDATA%\PocketDeck), if ever copied into the tree
+devices.bin
+agent.id
+helper.key
+allowed.json
+/settings.json
+/agent/settings.json
+
+# Rust build output anywhere
+target/
